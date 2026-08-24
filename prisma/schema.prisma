@@ -1,0 +1,368 @@
+// BuildConnect Database Schema
+// SIH 2026 - Hyper-Local Workforce Platform
+// PostgreSQL Database Schema using Prisma ORM
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  CUSTOMER
+  WORKER
+  EMPLOYER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  BUSY
+  OFFLINE
+}
+
+enum DocumentType {
+  AADHAAR
+  PAN
+  DRIVING_LICENSE
+  TRADE_CERTIFICATE
+  IDENTITY
+  SKILL_CERTIFICATE
+  EXPERIENCE_CERTIFICATE
+  BUSINESS_DOCUMENT
+  OTHER
+}
+
+enum JobStatus {
+  REQUESTED
+  ACCEPTED
+  IN_PROGRESS
+  WORK_COMPLETED
+  COMPLETED
+  CANCELLED
+  REJECTED
+  DISPUTED
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+}
+
+enum NotificationType {
+  JOB_UPDATE
+  PAYMENT_UPDATE
+  VERIFICATION_UPDATE
+  SYSTEM_ALERT
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+// ==========================================
+// 1. USER MODEL
+// ==========================================
+
+model User {
+  id            String         @id @default(uuid())
+  name          String
+  email         String         @unique
+  phone         String?        @unique
+  passwordHash  String
+  role          Role           @default(CUSTOMER)
+  accountStatus AccountStatus  @default(PENDING)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  // Relationships
+  workerProfile       WorkerProfile?
+  jobsAsCustomer      Job[]            @relation("CustomerJobs")
+  reviewsGiven        Review[]         @relation("CustomerReviews")
+  disputesRaised      Dispute[]        @relation("UserDisputes")
+  notifications       Notification[]   @relation("UserNotifications")
+  paymentsMade        Payment[]        @relation("CustomerPayments")
+  verifiedWorkers     WorkerProfile[]  @relation("AdminVerifiedWorkers")
+  documentsVerified   WorkerDocument[] @relation("AdminVerifiedDocuments")
+
+  @@index([email])
+  @@index([phone])
+  @@index([role])
+}
+
+// ==========================================
+// 2. WORKER PROFILE MODEL
+// ==========================================
+
+model WorkerProfile {
+  id                 String             @id @default(uuid())
+  userId             String             @unique
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bio                String?            @db.Text
+  experienceYears    Int                @default(0)
+  hourlyRate         Decimal?           @db.Decimal(10, 2)
+  latitude           Float?
+  longitude          Float?
+  availabilityStatus AvailabilityStatus @default(AVAILABLE)
+  verificationStatus VerificationStatus @default(PENDING)
+  verifiedById       String?
+  verifiedBy         User?              @relation("AdminVerifiedWorkers", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt         DateTime?
+  rejectionReason    String?            @db.Text
+  averageRating      Float              @default(0.0)
+  totalJobs          Int                @default(0)
+  totalReviews       Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  // Relationships
+  services           WorkerService[]
+  availabilities     WorkerAvailability[]
+  documents          WorkerDocument[]
+  jobs               Job[]              @relation("WorkerJobs")
+  reviewsReceived    Review[]           @relation("WorkerReviews")
+  paymentsReceived   Payment[]          @relation("WorkerPayments")
+
+  @@index([verificationStatus])
+  @@index([availabilityStatus])
+  @@index([latitude, longitude])
+  @@index([verificationStatus, availabilityStatus])
+}
+
+// ==========================================
+// 3. SERVICE MODEL
+// ==========================================
+
+model Service {
+  id          String          @id @default(uuid())
+  name        String          @unique
+  slug        String          @unique
+  description String?         @db.Text
+  category    String?
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // Relationships
+  workerServices WorkerService[]
+  jobs           Job[]
+
+  @@index([name])
+  @@index([isActive])
+}
+
+// ==========================================
+// 4. WORKER SERVICE (MANY-TO-MANY BRIDGE)
+// ==========================================
+
+model WorkerService {
+  id               String        @id @default(uuid())
+  workerId         String
+  worker           WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  serviceId        String
+  service          Service       @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  customRate       Decimal?      @db.Decimal(10, 2)
+  experienceMonths Int?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@unique([workerId, serviceId])
+  @@index([workerId])
+  @@index([serviceId])
+}
+
+// ==========================================
+// 5. WORKER AVAILABILITY MODEL
+// ==========================================
+
+model WorkerAvailability {
+  id          String        @id @default(uuid())
+  workerId    String
+  worker      WorkerProfile @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  dayOfWeek   Int           // 0: Sunday, 1: Monday, ..., 6: Saturday
+  startTime   String        // e.g. "09:00"
+  endTime     String        // e.g. "18:00"
+  isAvailable Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([workerId, dayOfWeek])
+}
+
+// ==========================================
+// 6. WORKER DOCUMENT MODEL
+// ==========================================
+
+model WorkerDocument {
+  id                 String             @id @default(uuid())
+  workerId           String
+  worker             WorkerProfile      @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  documentType       DocumentType
+  documentUrl        String
+  verificationStatus VerificationStatus @default(PENDING)
+  verifiedById       String?
+  verifiedBy         User?              @relation("AdminVerifiedDocuments", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt         DateTime?
+  rejectionReason    String?            @db.Text
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([workerId])
+  @@index([verificationStatus])
+}
+
+// ==========================================
+// 7. JOB MODEL
+// ==========================================
+
+model Job {
+  id             String        @id @default(uuid())
+  customerId     String
+  customer       User          @relation("CustomerJobs", fields: [customerId], references: [id], onDelete: Restrict)
+  workerId       String?
+  worker         WorkerProfile? @relation("WorkerJobs", fields: [workerId], references: [id], onDelete: SetNull)
+  serviceId      String
+  service        Service       @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  description    String        @db.Text
+  address        String?       @db.Text
+  latitude       Float?
+  longitude      Float?
+  scheduledDate  DateTime
+  scheduledTime  String?       // e.g. "10:30 AM" or "14:00"
+  estimatedPrice Decimal?      @db.Decimal(10, 2)
+  finalPrice     Decimal?      @db.Decimal(10, 2)
+  requiresMaterials Boolean     @default(false)
+  materialNotes    String?      @db.Text
+  materialCost     Decimal?     @db.Decimal(10, 2)
+  materialBillUrl  String?      @db.Text
+  materialBillNotes String?     @db.Text
+  status             JobStatus     @default(REQUESTED)
+  acceptedAt         DateTime?
+  startedAt          DateTime?
+  workCompletedAt    DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  rejectionReason    String?       @db.Text
+  cancellationReason String?       @db.Text
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  // Relationships
+  review         Review?
+  dispute        Dispute?
+  payment        Payment?
+
+  @@index([customerId])
+  @@index([workerId])
+  @@index([serviceId])
+  @@index([status])
+  @@index([scheduledDate])
+}
+
+// ==========================================
+// 8. REVIEW MODEL
+// ==========================================
+
+model Review {
+  id         String        @id @default(uuid())
+  jobId      String        @unique // Ensures one review per job
+  job        Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   User          @relation("CustomerReviews", fields: [customerId], references: [id], onDelete: Restrict)
+  workerId   String
+  worker     WorkerProfile @relation("WorkerReviews", fields: [workerId], references: [id], onDelete: Restrict)
+  rating     Int           // Rating score: 1 to 5
+  comment    String?       @db.Text
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  @@index([workerId])
+  @@index([customerId])
+}
+
+// ==========================================
+// 9. DISPUTE MODEL
+// ==========================================
+
+model Dispute {
+  id          String        @id @default(uuid())
+  jobId       String        @unique // One dispute per job
+  job         Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  raisedById  String
+  raisedBy    User          @relation("UserDisputes", fields: [raisedById], references: [id], onDelete: Restrict)
+  reason      String
+  description String        @db.Text
+  status      DisputeStatus @default(OPEN)
+  resolution  String?       @db.Text
+  resolvedAt  DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([jobId])
+  @@index([status])
+}
+
+// ==========================================
+// 10. NOTIFICATION MODEL
+// ==========================================
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  user      User             @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String?
+  message   String           @db.Text
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  @@index([userId, isRead])
+}
+
+// ==========================================
+// 11. PAYMENT MODEL
+// ==========================================
+
+model Payment {
+  id            String        @id @default(uuid())
+  jobId         String        @unique
+  job           Job           @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  customerId    String
+  customer      User          @relation("CustomerPayments", fields: [customerId], references: [id], onDelete: Restrict)
+  workerId      String
+  worker        WorkerProfile @relation("WorkerPayments", fields: [workerId], references: [id], onDelete: Restrict)
+  amount        Decimal       @db.Decimal(10, 2)
+  transactionId String?       @unique
+  paymentMethod String?       // e.g. "CASH", "UPI", "CARD"
+  status        PaymentStatus @default(PENDING)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([customerId])
+  @@index([workerId])
+  @@index([status])
+}
